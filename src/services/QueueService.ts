@@ -1,99 +1,79 @@
 import { QueueItem } from '@/types/Queue';
 
-const WS_BASE_URL = import.meta.env.VITE_WS_BASE_URL || 'ws://localhost:3000';
-
-// Mock queue items
-const mockQueueItems: QueueItem[] = [
-  {
-    id: 'queue-001',
-    mediaType: 'video',
-    submittedAt: new Date().toISOString(),
-    progress: 45,
-    status: 'analyzing',
-    workerId: 'worker-2',
-  },
-  {
-    id: 'queue-002',
-    mediaType: 'image',
-    submittedAt: new Date(Date.now() - 1000).toISOString(),
-    progress: 78,
-    status: 'llm_explaining',
-    workerId: 'worker-1',
-  },
-  {
-    id: 'queue-003',
-    mediaType: 'audio',
-    submittedAt: new Date(Date.now() - 2000).toISOString(),
-    progress: 12,
-    status: 'preprocessing',
-    workerId: 'worker-3',
-  },
-];
+const WS_BASE_URL = import.meta.env.VITE_WS_BASE_URL || 'ws://localhost:8000';
 
 class QueueService {
   private ws: WebSocket | null = null;
   private listeners: ((items: QueueItem[]) => void)[] = [];
-  private mockInterval: NodeJS.Timeout | null = null;
+  private reconnectAttempts = 0;
+  private maxReconnectAttempts = 5;
+  private reconnectDelay = 3000;
+  private isIntentionalClose = false;
 
   connect(callback: (items: QueueItem[]) => void): void {
     this.listeners.push(callback);
+    this.isIntentionalClose = false;
+    this.establishConnection();
+  }
 
-    // Mock WebSocket updates
-    this.startMockUpdates();
+  private establishConnection(): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      return;
+    }
 
-    // Real WebSocket connection (uncomment when backend is ready):
-    /*
-    this.ws = new WebSocket(`${WS_BASE_URL}/queue`);
-    
-    this.ws.onopen = () => {
-      console.log('Queue WebSocket connected');
-    };
+    try {
+      this.ws = new WebSocket(`${WS_BASE_URL}/ws/queue`);
 
-    this.ws.onmessage = (event) => {
-      const items: QueueItem[] = JSON.parse(event.data);
-      this.notifyListeners(items);
-    };
+      this.ws.onopen = () => {
+        console.log('✅ Queue WebSocket connected');
+        this.reconnectAttempts = 0;
+      };
 
-    this.ws.onerror = (error) => {
-      console.error('Queue WebSocket error:', error);
-    };
+      this.ws.onmessage = (event) => {
+        try {
+          const items: QueueItem[] = JSON.parse(event.data);
+          this.notifyListeners(items);
+        } catch (error) {
+          console.error('Failed to parse queue data:', error);
+        }
+      };
 
-    this.ws.onclose = () => {
-      console.log('Queue WebSocket disconnected');
-      // Attempt reconnection after 5 seconds
-      setTimeout(() => this.connect(callback), 5000);
-    };
-    */
+      this.ws.onerror = (error) => {
+        console.error('❌ Queue WebSocket error:', error);
+      };
+
+      this.ws.onclose = (event) => {
+        console.log('🔌 Queue WebSocket disconnected', event.code, event.reason);
+        
+        if (!this.isIntentionalClose && this.reconnectAttempts < this.maxReconnectAttempts) {
+          this.reconnectAttempts++;
+          console.log(`🔄 Attempting to reconnect (${this.reconnectAttempts}/${this.maxReconnectAttempts})...`);
+          setTimeout(() => this.establishConnection(), this.reconnectDelay);
+        }
+      };
+    } catch (error) {
+      console.error('Failed to establish WebSocket connection:', error);
+      // Fall back to polling or notify with empty queue
+      this.notifyListeners([]);
+    }
   }
 
   disconnect(): void {
+    this.isIntentionalClose = true;
     if (this.ws) {
       this.ws.close();
       this.ws = null;
     }
-    if (this.mockInterval) {
-      clearInterval(this.mockInterval);
-      this.mockInterval = null;
-    }
     this.listeners = [];
-  }
-
-  private startMockUpdates(): void {
-    // Send initial data
-    this.notifyListeners(mockQueueItems);
-
-    // Update progress every 2 seconds
-    this.mockInterval = setInterval(() => {
-      const updatedItems = mockQueueItems.map(item => ({
-        ...item,
-        progress: Math.min(100, item.progress + Math.random() * 15),
-      }));
-      this.notifyListeners(updatedItems);
-    }, 2000);
+    this.reconnectAttempts = 0;
   }
 
   private notifyListeners(items: QueueItem[]): void {
     this.listeners.forEach(listener => listener(items));
+  }
+
+  isConnected(): boolean {
+    return this.ws?.readyState === WebSocket.OPEN;
   }
 }
 
